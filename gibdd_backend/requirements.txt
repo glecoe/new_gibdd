@@ -1,0 +1,11 @@
+# Версии подобраны под Python 3.8 (минимально поддерживаемая версия).
+# Исходный бот gibdd_bot_44 тоже рассчитан на Python 3.8.
+fastapi==0.112.2
+uvicorn[standard]==0.25.0
+sqlalchemy==2.0.36
+pydantic==2.8.2
+python-jose[cryptography]==3.3.0
+passlib[bcrypt]==1.7.4
+python-multipart==0.0.9
+bcrypt==4.0.1
+firebase-admin==6.5.0

@@ -1,0 +1,37 @@
+# ---- Gradle ----
+.gradle/
+build/
+/build/
+app/build/
+captures/
+
+# ---- Android Studio / IntelliJ ----
+.idea/
+*.iml
+.DS_Store
+local.properties
+
+# ---- Сборочные артефакты ----
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# ---- Подпись (НИКОГДА не коммитить!) ----
+*.jks
+*.keystore
+keystore.properties
+
+# ---- Firebase (содержит ключи проекта) ----
+google-services.json
+
+# ---- Native ----
+.cxx/
+obj/
+
+# ---- Логи ----
+*.log
+
+# ---- ОС ----
+Thumbs.db
