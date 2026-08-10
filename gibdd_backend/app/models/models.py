@@ -27,6 +27,17 @@ def utcnow():
     return datetime.now(timezone.utc)
 
 
+def as_utc(dt):
+    """Приводит дату из БД к timezone-aware UTC.
+
+    SQLite возвращает naive datetime, из-за чего сравнение с
+    datetime.now(timezone.utc) падает с TypeError.
+    """
+    if dt is not None and dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
 class Role(str, enum.Enum):
     eyewitness = "eyewitness"
     inspector = "inspector"

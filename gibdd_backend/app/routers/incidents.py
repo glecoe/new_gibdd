@@ -18,7 +18,7 @@ from app.core.config import MEDIA_DIR, MAX_UPLOAD_SIZE
 from app.core.database import get_db
 from app.core.deps import get_current_user, require_roles
 from app.core.push import send_push
-from app.models.models import User, Role, Incident, MediaFile, Patrol
+from app.models.models import User, Role, Incident, MediaFile, Patrol, as_utc
 from app.schemas.schemas import IncidentOut, MediaOut
 
 router = APIRouter(prefix="/incidents", tags=["incidents"])
@@ -59,11 +59,12 @@ async def create_incident(
 ):
     """Очевидец создаёт инцидент. Можно приложить несколько фото/видео и геолокацию."""
     # Проверка бана (как в боте: забаненный не может отправлять сообщения)
-    if current.is_ban and current.ban_until and current.ban_until > datetime.now(timezone.utc):
+    ban_until = as_utc(current.ban_until)
+    if current.is_ban and ban_until and ban_until > datetime.now(timezone.utc):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Вы заблокированы до {}".format(
-                current.ban_until.strftime("%d-%m-%Y %H:%M")
+                ban_until.strftime("%d-%m-%Y %H:%M")
             ),
         )
 

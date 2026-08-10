@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.deps import require_roles
-from app.models.models import User, Role
+from app.models.models import User, Role, as_utc
 from app.schemas.schemas import UserOut
 
 router = APIRouter(prefix="/ban", tags=["ban"])
@@ -40,7 +40,7 @@ def ban_user(
         )
 
     now = datetime.now(timezone.utc)
-    if target.is_ban and target.ban_until and target.ban_until > now:
+    if target.is_ban and as_utc(target.ban_until) and as_utc(target.ban_until) > now:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Пользователь уже заблокирован",
