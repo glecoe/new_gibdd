@@ -3,21 +3,20 @@
 Запуск:
     uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 
-При первом старте создаёт таблицы и первого начальника (chief),
-если в БД ещё нет ни одного сотрудника.
+При первом старте создаёт таблицы и одноразовый штрих-код активации начальника,
+если в БД ещё нет ни одного сотрудника. Код печатается в консоль — его нужно
+отсканировать в приложении сотрудника, чтобы привязать устройство начальника.
 """
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from app.core.config import (
-    MEDIA_DIR, FIRST_CHIEF_PHONE, FIRST_CHIEF_PASSWORD, FIRST_CHIEF_NAME,
-)
+from app.core.config import MEDIA_DIR, FIRST_CHIEF_CODE
+from app.core.codes import generate_enrollment_code
 from app.core.database import Base, engine, SessionLocal
-from app.core.security import hash_password
 from app.core.push import init_firebase
-from app.models.models import User, Role
-from app.routers import auth, incidents, patrol, admin, ban
+from app.models.models import User, Role, EnrollmentToken
+from app.routers import auth, incidents, admin, ban
 
 app = FastAPI(title="ГИБДД — оперативное уведомление", version="1.0.0")
 
@@ -35,29 +34,37 @@ app.mount("/media", StaticFiles(directory=str(MEDIA_DIR)), name="media")
 
 app.include_router(auth.router)
 app.include_router(incidents.router)
-app.include_router(patrol.router)
 app.include_router(admin.router)
 app.include_router(ban.router)
 
 
 def init_db():
-    """Создаёт таблицы и первого начальника, если сотрудников ещё нет."""
+    """Создаёт таблицы и код активации начальника, если сотрудников ещё нет."""
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:
         has_staff = db.query(User).filter(
             User.role.in_([Role.chief, Role.admin, Role.inspector])
         ).first()
+        # Пока в системе нет ни одного сотрудника — нужен код активации начальника.
+        # Создаём его при первом старте, а затем печатаем при КАЖДОМ запуске,
+        # пока начальник не активирован (чтобы код всегда был под рукой).
         if has_staff is None:
-            chief = User(
-                phone=FIRST_CHIEF_PHONE,
-                password_hash=hash_password(FIRST_CHIEF_PASSWORD),
-                full_name=FIRST_CHIEF_NAME,
-                role=Role.chief,
-            )
-            db.add(chief)
-            db.commit()
-            print(f"[seed] Создан начальник: {FIRST_CHIEF_PHONE} / {FIRST_CHIEF_PASSWORD}")
+            pending_chief = db.query(EnrollmentToken).filter(
+                EnrollmentToken.role == Role.chief,
+                EnrollmentToken.used.is_(False),
+            ).first()
+            if pending_chief is None:
+                code = FIRST_CHIEF_CODE or generate_enrollment_code()
+                pending_chief = EnrollmentToken(code=code, role=Role.chief)
+                db.add(pending_chief)
+                db.commit()
+                db.refresh(pending_chief)
+            print("=" * 60)
+            print(f"[seed] Код активации НАЧАЛЬНИКА: {pending_chief.code}")
+            print("[seed] Введите его в приложении сотрудника (онбординг → ")
+            print("[seed] 'Ввести код вручную') или отсканируйте как QR.")
+            print("=" * 60)
     finally:
         db.close()
 

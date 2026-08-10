@@ -7,7 +7,7 @@ from app.core.database import get_db
 from app.core.security import decode_access_token
 from app.models.models import User, Role
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login", auto_error=True)
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/enroll", auto_error=True)
 
 
 def get_current_user(

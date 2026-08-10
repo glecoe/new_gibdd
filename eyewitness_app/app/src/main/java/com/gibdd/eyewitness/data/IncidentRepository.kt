@@ -34,17 +34,36 @@ class IncidentRepository(
         return api!!
     }
 
-    /** Гарантирует, что у нас есть валидный токен: входит по device_id при необходимости. */
     suspend fun ensureLoggedIn() {
-        if (prefs.getToken() != null) return
+        if (prefs.getToken() != null && prefs.getWitnessNo() != null) return
         login()
+    }
+
+    /** Возвращает присвоенный сервером номер очевидца, входя при необходимости. */
+    suspend fun witnessNo(): Int {
+        prefs.getWitnessNo()?.let { return it }
+        login()
+        return prefs.getWitnessNo() ?: 0
     }
 
     suspend fun login() {
         val deviceId = prefs.getOrCreateDeviceId()
-        val response = api().registerEyewitness(EyewitnessRegisterRequest(deviceId))
+        val fingerprint = DeviceIdProvider.fingerprint(context)
+        val response = api().registerEyewitness(
+            EyewitnessRegisterRequest(deviceId, deviceFingerprint = fingerprint)
+        )
         prefs.saveToken(response.accessToken)
+        prefs.saveWitnessNo(response.user.id)
     }
+
+    suspend fun sendText(text: String): IncidentOut =
+        sendIncident(description = text, latitude = null, longitude = null, mediaUris = emptyList())
+
+    suspend fun sendPhoto(uri: Uri, caption: String?): IncidentOut =
+        sendIncident(description = caption, latitude = null, longitude = null, mediaUris = listOf(uri))
+
+    suspend fun sendGeo(latitude: Double, longitude: Double): IncidentOut =
+        sendIncident(description = null, latitude = latitude, longitude = longitude, mediaUris = emptyList())
 
     /** Отправляет инцидент. mediaUris — список фото/видео из камеры или галереи. */
     suspend fun sendIncident(
@@ -62,9 +81,7 @@ class IncidentRepository(
         val lonBody: RequestBody? =
             longitude?.toString()?.toRequestBody("text/plain".toMediaTypeOrNull())
 
-        val parts = mediaUris.mapIndexedNotNull { index, uri ->
-            uriToPart(uri, index)
-        }
+        val parts = mediaUris.mapIndexedNotNull { index, uri -> uriToPart(uri, index) }
 
         return api().createIncident(descBody, latBody, lonBody, parts)
     }
@@ -86,9 +103,7 @@ class IncidentRepository(
         val tempFile = File(context.cacheDir, "upload_${System.currentTimeMillis()}_$index$ext")
         return try {
             resolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(tempFile).use { output ->
-                    input.copyTo(output)
-                }
+                FileOutputStream(tempFile).use { output -> input.copyTo(output) }
             } ?: return null
             val body = tempFile.asRequestBody(mime.toMediaTypeOrNull())
             MultipartBody.Part.createFormData("files", tempFile.name, body)

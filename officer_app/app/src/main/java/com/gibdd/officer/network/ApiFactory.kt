@@ -1,5 +1,6 @@
 package com.gibdd.officer.network
 
+import com.gibdd.officer.BuildConfig
 import com.gibdd.officer.data.AppPreferences
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
@@ -11,7 +12,8 @@ object ApiFactory {
 
     fun create(baseUrl: String, prefs: AppPreferences): ApiService {
         val logging = HttpLoggingInterceptor().apply {
-            level = HttpLoggingInterceptor.Level.BASIC
+            level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.BASIC
+                    else HttpLoggingInterceptor.Level.NONE
         }
 
         val client = OkHttpClient.Builder()

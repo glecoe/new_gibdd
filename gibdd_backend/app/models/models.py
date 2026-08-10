@@ -1,16 +1,13 @@
 """Модели базы данных.
 
-Соответствуют логике исходного Telegram-бота gibdd_bot_44:
-
 Роли:
-  - eyewitness — очевидец: шлёт сообщения о происшествиях
-  - inspector  — инспектор: патрулирование, бан пользователей
-  - admin      — администратор: роли, свои уведомления, бан, инфо о пользователях
-  - chief      — начальник: всё что admin + управление администраторами
+  - eyewitness — очевидец: отправляет сообщения о происшествиях
+  - inspector  — инспектор: читает обращения, блокирует нарушителей
+  - admin      — администратор: + добавляет инспекторов, свои уведомления
+  - chief      — начальник: + добавляет администраторов и инспекторов, аудит
 
-Сообщение очевидца не имеет статусов и не "принимается" — оно просто
-пересылается всем инспекторам на патруле и админам с включёнными уведомлениями
-(как в боте: send_message_to_employees).
+Сообщение очевидца сразу появляется в ленте у всех сотрудников с включёнными
+уведомлениями.
 """
 import enum
 from datetime import datetime, timezone
@@ -27,17 +24,6 @@ def utcnow():
     return datetime.now(timezone.utc)
 
 
-def as_utc(dt):
-    """Приводит дату из БД к timezone-aware UTC.
-
-    SQLite возвращает naive datetime, из-за чего сравнение с
-    datetime.now(timezone.utc) падает с TypeError.
-    """
-    if dt is not None and dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt
-
-
 class Role(str, enum.Enum):
     eyewitness = "eyewitness"
     inspector = "inspector"
@@ -49,35 +35,42 @@ class User(Base):
     __tablename__ = "users"
 
     id = Column(Integer, primary_key=True, index=True)
-    # Телефон — логин для сотрудников. У очевидцев может быть пустым.
+    # Телефон — устаревший логин (вход теперь по штрих-коду). Оставлен для совместимости.
     phone = Column(String, unique=True, nullable=True, index=True)
-    password_hash = Column(String, nullable=True)  # есть только у сотрудников
+    password_hash = Column(String, nullable=True)
     full_name = Column(String, nullable=True)
     role = Column(Enum(Role), default=Role.eyewitness, nullable=False)
 
-    # Идентификатор устройства — для очевидцев, чтобы привязать без логина
+    # Идентификатор устройства: у очевидца — анонимная привязка, у сотрудника —
+    # устройство, привязанное при активации штрих-кода (один номер на устройство).
     device_id = Column(String, unique=True, nullable=True, index=True)
 
-    # Управляется самим пользователем (admin/chief глушат уведомления только себе)
+    # Кто завёл этого сотрудника (аудит): начальник или администратор.
+    created_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_by = relationship("User", remote_side=[id], foreign_keys=[created_by_id])
+
+    # Любой сотрудник может заглушить уведомления только себе.
     notifications_enabled = Column(Boolean, default=True, nullable=False)
 
     is_active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime, default=utcnow, nullable=False)
 
-    # Токен устройства для пуш-уведомлений (Firebase Cloud Messaging)
     fcm_token = Column(String, nullable=True)
 
-    # Бан (как в боте: 1 день первый раз, 30 дней повторно)
+    # Отпечаток устройства (ANDROID_ID + поля Build), хэш. Нужен, чтобы бан
+    # следовал за устройством, даже если очевидец сменил аккаунт/device_id.
+    device_fingerprint = Column(String, index=True, nullable=True)
+
+    # Блокировка: первый раз на 1 день, повторно на 30 дней
     is_ban = Column(Boolean, default=False, nullable=False)
     ban_count = Column(Integer, default=0, nullable=False)
     ban_until = Column(DateTime, nullable=True)
 
     incidents = relationship("Incident", back_populates="author", foreign_keys="Incident.author_id")
-    patrols = relationship("Patrol", back_populates="inspector")
 
 
 class Incident(Base):
-    """Сообщение очевидца о происшествии. Пересылается патрульным, без статусов."""
+    """Сообщение очевидца о происшествии. Пересылается сотрудникам, без статусов."""
     __tablename__ = "incidents"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -99,21 +92,33 @@ class MediaFile(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     incident_id = Column(Integer, ForeignKey("incidents.id"), nullable=False)
-    filename = Column(String, nullable=False)        # имя файла на диске
+    filename = Column(String, nullable=False)
     original_name = Column(String, nullable=True)
-    media_type = Column(String, nullable=True)       # "photo" / "video"
+    media_type = Column(String, nullable=True)
     created_at = Column(DateTime, default=utcnow, nullable=False)
 
     incident = relationship("Incident", back_populates="media")
 
 
-class Patrol(Base):
-    """Смена патрулирования. Пока ended_at IS NULL — инспектор на смене."""
-    __tablename__ = "patrols"
+class EnrollmentToken(Base):
+    """Штрих-код для активации сотрудника.
+
+    Начальник/администратор создаёт код под роль. Сотрудник сканирует его и
+    привязывает устройство — создаётся учётка с этой ролью. Код одноразовый.
+    """
+    __tablename__ = "enrollment_tokens"
 
     id = Column(Integer, primary_key=True, index=True)
-    inspector_id = Column(Integer, ForeignKey("users.id"), nullable=False)
-    started_at = Column(DateTime, default=utcnow, nullable=False)
-    ended_at = Column(DateTime, nullable=True)
+    code = Column(String, unique=True, nullable=False, index=True)
+    role = Column(Enum(Role), nullable=False)
 
-    inspector = relationship("User", back_populates="patrols")
+    created_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=utcnow, nullable=False)
+    expires_at = Column(DateTime, nullable=True)
+
+    used = Column(Boolean, default=False, nullable=False)
+    used_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    used_at = Column(DateTime, nullable=True)
+
+    created_by = relationship("User", foreign_keys=[created_by_id])
+    used_by = relationship("User", foreign_keys=[used_by_id])

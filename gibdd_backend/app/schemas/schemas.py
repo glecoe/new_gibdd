@@ -8,15 +8,23 @@ from app.models.models import Role
 
 
 # ---------- Авторизация ----------
-class LoginRequest(BaseModel):
-    phone: str
-    password: str
-
-
 class EyewitnessRegisterRequest(BaseModel):
-    """Очевидец 'регистрируется' по идентификатору устройства, без пароля."""
+    """Очевидец входит по идентификатору устройства, без пароля."""
     device_id: str
     full_name: Optional[str] = None
+    device_fingerprint: Optional[str] = None
+
+
+class StaffEnrollRequest(BaseModel):
+    """Активация сотрудника по штрих-коду: код + устройство."""
+    code: str
+    device_id: str
+    full_name: Optional[str] = None
+
+
+class StaffDeviceLoginRequest(BaseModel):
+    """Повторный вход уже активированного сотрудника по устройству."""
+    device_id: str
 
 
 class TokenResponse(BaseModel):
@@ -36,17 +44,11 @@ class UserOut(BaseModel):
     created_at: datetime
     is_ban: bool
     ban_until: Optional[datetime]
+    created_by_id: Optional[int] = None
+    created_by_name: Optional[str] = None  # заполняется в роутере для аудита
 
     class Config:
         from_attributes = True
-
-
-class UserCreate(BaseModel):
-    """Создание сотрудника админом/начальником."""
-    phone: str
-    password: str
-    full_name: Optional[str] = None
-    role: Role = Role.inspector
 
 
 class RoleUpdate(BaseModel):
@@ -59,6 +61,29 @@ class NotificationsUpdate(BaseModel):
 
 class FcmTokenUpdate(BaseModel):
     fcm_token: str
+
+
+# ---------- Штрих-коды активации ----------
+class EnrollmentCreate(BaseModel):
+    """Создание штрих-кода под роль (inspector / admin)."""
+    role: Role = Role.inspector
+
+
+class EnrollmentOut(BaseModel):
+    id: int
+    code: str
+    role: Role
+    created_by_id: Optional[int]
+    created_by_name: Optional[str] = None
+    created_at: datetime
+    expires_at: Optional[datetime]
+    used: bool
+    used_by_id: Optional[int]
+    used_by_name: Optional[str] = None
+    used_at: Optional[datetime]
+
+    class Config:
+        from_attributes = True
 
 
 # ---------- Медиа ----------
@@ -81,17 +106,6 @@ class IncidentOut(BaseModel):
     longitude: Optional[float]
     created_at: datetime
     media: List[MediaOut] = []
-
-    class Config:
-        from_attributes = True
-
-
-# ---------- Патрули ----------
-class PatrolOut(BaseModel):
-    id: int
-    inspector_id: int
-    started_at: datetime
-    ended_at: Optional[datetime]
 
     class Config:
         from_attributes = True

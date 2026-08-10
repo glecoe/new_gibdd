@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.first
+import java.util.UUID
 
 private val Context.dataStore by preferencesDataStore(name = "officer_prefs")
 
@@ -19,11 +20,22 @@ class AppPreferences(private val context: Context) {
         private val USER_NAME = stringPreferencesKey("user_name")
         private val USER_ROLE = stringPreferencesKey("user_role")
         private val NOTIFS = booleanPreferencesKey("notifs")
+        private val DEVICE_ID = stringPreferencesKey("device_id")
 
         const val DEFAULT_BASE_URL = "http://10.0.2.2:8000/"
     }
 
     suspend fun getToken(): String? = context.dataStore.data.first()[TOKEN]
+
+    /** device_id устройства: стабильный ANDROID_ID, иначе UUID. Создаётся один раз. */
+    suspend fun getOrCreateDeviceId(): String {
+        val existing = context.dataStore.data.first()[DEVICE_ID]
+        if (existing != null) return existing
+        val id = DeviceIdProvider.androidIdOrNull(context)
+            ?: UUID.randomUUID().toString()
+        context.dataStore.edit { it[DEVICE_ID] = id }
+        return id
+    }
 
     suspend fun saveSession(token: String, userId: Int, name: String?, role: String, notifs: Boolean) {
         context.dataStore.edit {
@@ -44,11 +56,9 @@ class AppPreferences(private val context: Context) {
 
     suspend fun clear() {
         context.dataStore.edit {
-            it.remove(TOKEN)
-            it.remove(USER_ID)
-            it.remove(USER_NAME)
-            it.remove(USER_ROLE)
-            it.remove(NOTIFS)
+            it.remove(TOKEN); it.remove(USER_ID); it.remove(USER_NAME)
+            it.remove(USER_ROLE); it.remove(NOTIFS)
+            // device_id НЕ стираем — устройство остаётся привязанным
         }
     }
 

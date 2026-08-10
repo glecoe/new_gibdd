@@ -1,0 +1,19 @@
+services:
+  api:
+    build: .
+    container_name: gibdd_api
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      # БД и медиа храним в томах, чтобы данные переживали пересборку.
+      DATABASE_URL: "sqlite:////app/db/gibdd.db"
+    volumes:
+      - gibdd_db:/app/db
+      - gibdd_media:/app/media
+
+volumes:
+  gibdd_db:
+  gibdd_media:

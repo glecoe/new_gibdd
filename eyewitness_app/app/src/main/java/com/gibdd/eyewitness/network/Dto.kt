@@ -6,6 +6,7 @@ import com.google.gson.annotations.SerializedName
 data class EyewitnessRegisterRequest(
     @SerializedName("device_id") val deviceId: String,
     @SerializedName("full_name") val fullName: String? = null,
+    @SerializedName("device_fingerprint") val deviceFingerprint: String? = null,
 )
 
 data class UserOut(

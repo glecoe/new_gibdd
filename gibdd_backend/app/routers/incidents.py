@@ -1,8 +1,8 @@
 """Инциденты: создание очевидцем и просмотр сотрудниками.
 
-Как в боте: сообщение очевидца не имеет статусов и не "принимается" —
-оно просто появляется в ленте у инспекторов на патруле и админов
-с включёнными уведомлениями. Забаненный очевидец слать не может.
+Сообщение очевидца не имеет статусов и не "принимается" — оно появляется в ленте
+у всех сотрудников с включёнными уведомлениями. Заблокированный
+очевидец слать не может.
 """
 import uuid
 from datetime import datetime, timezone
@@ -18,10 +18,39 @@ from app.core.config import MEDIA_DIR, MAX_UPLOAD_SIZE
 from app.core.database import get_db
 from app.core.deps import get_current_user, require_roles
 from app.core.push import send_push
-from app.models.models import User, Role, Incident, MediaFile, Patrol, as_utc
+from app.models.models import User, Role, Incident, MediaFile
 from app.schemas.schemas import IncidentOut, MediaOut
 
 router = APIRouter(prefix="/incidents", tags=["incidents"])
+
+
+def _ban_active_until(db: Session, user: User):
+    """Возвращает дату, до которой действует бан для устройства пользователя.
+
+    Учитывает не только сам аккаунт, но и любые другие аккаунты с тем же
+    отпечатком устройства (device_fingerprint) — чтобы бан нельзя было обойти
+    переустановкой приложения или сменой device_id.
+    """
+    def naive(dt):
+        return dt.replace(tzinfo=None) if dt is not None and dt.tzinfo else dt
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    candidates = []
+
+    if user.is_ban and user.ban_until and naive(user.ban_until) > now:
+        candidates.append(naive(user.ban_until))
+
+    if user.device_fingerprint:
+        same_device = (
+            db.query(User)
+            .filter(User.device_fingerprint == user.device_fingerprint, User.is_ban.is_(True))
+            .all()
+        )
+        for u in same_device:
+            if u.ban_until and naive(u.ban_until) > now:
+                candidates.append(naive(u.ban_until))
+
+    return max(candidates) if candidates else None
 
 
 def _build_incident_out(incident, request: Request) -> IncidentOut:
@@ -58,14 +87,11 @@ async def create_incident(
     db: Session = Depends(get_db),
 ):
     """Очевидец создаёт инцидент. Можно приложить несколько фото/видео и геолокацию."""
-    # Проверка бана (как в боте: забаненный не может отправлять сообщения)
-    ban_until = as_utc(current.ban_until)
-    if current.is_ban and ban_until and ban_until > datetime.now(timezone.utc):
+    banned_until = _ban_active_until(db, current)
+    if banned_until is not None:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Вы заблокированы до {}".format(
-                ban_until.strftime("%d-%m-%Y %H:%M")
-            ),
+            detail="Вы заблокированы до {}".format(banned_until.strftime("%d-%m-%Y %H:%M")),
         )
 
     incident = Incident(
@@ -112,62 +138,33 @@ async def create_incident(
     db.commit()
     db.refresh(incident)
 
-    _notify_patrolling_inspectors(db, incident)
+    _notify_staff(db, incident)
 
     return _build_incident_out(incident, request)
 
 
-def _notify_patrolling_inspectors(db: Session, incident):
-    """Пуш инспекторам на патруле + админам/начальникам с включёнными уведомлениями.
+def _notify_staff(db: Session, incident):
+    """Пуш всем сотрудникам с включёнными уведомлениями.
 
-    Повторяет логику send_message_to_employees из бота:
-      - все инспекторы с активным патрулём;
-      - админы и начальники с notifications_enabled.
+    Сообщение приходит всем инспекторам, администраторам и начальникам,
+    у кого включены уведомления и есть токен устройства.
     """
-    recipients = {}
-
-    # Инспекторы на патруле
-    active_inspector_ids = [
-        row[0] for row in (
-            db.query(Patrol.inspector_id)
-            .filter(Patrol.ended_at.is_(None))
-            .distinct()
-            .all()
-        )
-    ]
-    if active_inspector_ids:
-        inspectors = (
-            db.query(User)
-            .filter(
-                User.id.in_(active_inspector_ids),
-                User.is_active.is_(True),
-                User.fcm_token.isnot(None),
-            )
-            .all()
-        )
-        for u in inspectors:
-            recipients[u.id] = u
-
-    # Админы и начальники с включёнными уведомлениями
     staff = (
         db.query(User)
         .filter(
-            User.role.in_([Role.admin, Role.chief]),
+            User.role.in_([Role.inspector, Role.admin, Role.chief]),
             User.is_active.is_(True),
             User.notifications_enabled.is_(True),
             User.fcm_token.isnot(None),
         )
         .all()
     )
-    for u in staff:
-        recipients[u.id] = u
-
-    if not recipients:
+    if not staff:
         return
 
     title = "Новое сообщение от очевидца"
     body = incident.description or "Поступило сообщение о происшествии"
-    for user in recipients.values():
+    for user in staff:
         send_push(
             user.fcm_token,
             title,

@@ -1,10 +1,9 @@
-"""Бан пользователей.
+"""Блокировка пользователей.
 
-Повторяет логику бота (controller/ban.py):
-  - банить может инспектор, админ или начальник;
-  - первый бан — 1 день, повторный — 30 дней;
-  - сотрудника (inspector/admin/chief) банить нельзя;
-  - забаненный очевидец не может отправлять инциденты (проверка в incidents.py).
+  - блокировать может инспектор, администратор или начальник;
+  - первая блокировка — 1 день, повторная — 30 дней;
+  - сотрудника (inspector/admin/chief) блокировать нельзя;
+  - заблокированный очевидец не может отправлять сообщения (проверка в incidents.py).
 """
 from datetime import datetime, timedelta, timezone
 
@@ -13,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.deps import require_roles
-from app.models.models import User, Role, as_utc
+from app.models.models import User, Role
 from app.schemas.schemas import UserOut
 
 router = APIRouter(prefix="/ban", tags=["ban"])
@@ -39,8 +38,11 @@ def ban_user(
             detail="Нельзя заблокировать сотрудника",
         )
 
-    now = datetime.now(timezone.utc)
-    if target.is_ban and as_utc(target.ban_until) and as_utc(target.ban_until) > now:
+    now = datetime.utcnow()
+    ban_until = target.ban_until
+    if ban_until is not None and ban_until.tzinfo is not None:
+        ban_until = ban_until.replace(tzinfo=None)
+    if target.is_ban and ban_until and ban_until > now:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Пользователь уже заблокирован",

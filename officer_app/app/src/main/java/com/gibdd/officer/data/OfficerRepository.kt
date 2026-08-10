@@ -3,13 +3,14 @@ package com.gibdd.officer.data
 import android.content.Context
 import com.gibdd.officer.network.ApiFactory
 import com.gibdd.officer.network.ApiService
+import com.gibdd.officer.network.EnrollmentCreateRequest
+import com.gibdd.officer.network.EnrollmentOut
 import com.gibdd.officer.network.FcmTokenRequest
 import com.gibdd.officer.network.IncidentOut
-import com.gibdd.officer.network.LoginRequest
 import com.gibdd.officer.network.NotificationsUpdateRequest
-import com.gibdd.officer.network.PatrolStatus
 import com.gibdd.officer.network.RoleUpdateRequest
-import com.gibdd.officer.network.UserCreateRequest
+import com.gibdd.officer.network.StaffDeviceLoginRequest
+import com.gibdd.officer.network.StaffEnrollRequest
 import com.gibdd.officer.network.UserOut
 
 class OfficerRepository(
@@ -30,16 +31,46 @@ class OfficerRepository(
 
     suspend fun isLoggedIn(): Boolean = prefs.getToken() != null
 
-    suspend fun login(phone: String, password: String): UserOut {
-        val resp = api().login(LoginRequest(phone, password))
-        prefs.saveSession(
-            token = resp.accessToken,
-            userId = resp.user.id,
-            name = resp.user.fullName,
-            role = resp.user.role,
-            notifs = resp.user.notificationsEnabled,
-        )
+    private suspend fun saveFrom(token: String, user: UserOut) {
+        prefs.saveSession(token, user.id, user.fullName, user.role, user.notificationsEnabled)
+    }
+
+    /** Активация по штрих-коду: привязываем устройство, получаем номер и роль. */
+    suspend fun enroll(code: String, fullName: String?): UserOut {
+        val deviceId = prefs.getOrCreateDeviceId()
+        val resp = api().enroll(StaffEnrollRequest(code.trim(), deviceId, fullName?.ifBlank { null }))
+        saveFrom(resp.accessToken, resp.user)
         return resp.user
+    }
+
+    /** Тихий вход уже привязанного устройства. null — устройство не активировано. */
+    suspend fun tryDeviceLogin(): UserOut? {
+        val deviceId = prefs.getOrCreateDeviceId()
+        return try {
+            val resp = api().staffLogin(StaffDeviceLoginRequest(deviceId))
+            saveFrom(resp.accessToken, resp.user)
+            resp.user
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Возобновление сессии при старте. Сначала проверяем сохранённый токен через
+     * /auth/me; если он протух — пробуем вход по устройству. null — войти не вышло
+     * (нужно показать онбординг).
+     */
+    suspend fun resumeSession(): UserOut? {
+        if (prefs.getToken() != null) {
+            try {
+                val u = api().me()
+                prefs.updateRoleAndNotifs(u.role, u.notificationsEnabled)
+                return u
+            } catch (_: Exception) {
+                // токен недействителен — пробуем переавторизацию по устройству
+            }
+        }
+        return tryDeviceLogin()
     }
 
     suspend fun logout() = prefs.clear()
@@ -49,37 +80,28 @@ class OfficerRepository(
     suspend fun currentUserId(): Int? = prefs.getUserId()
     suspend fun notificationsEnabled(): Boolean = prefs.getNotifs()
 
-    /** Регистрирует FCM-токен на сервере, если пользователь авторизован. */
     suspend fun registerFcmToken(token: String) {
         if (!isLoggedIn()) return
-        try {
-            api().updateFcmToken(FcmTokenRequest(token))
-        } catch (_: Exception) {
-        }
+        try { api().updateFcmToken(FcmTokenRequest(token)) } catch (_: Exception) {}
     }
 
-    // --- Патруль ---
-    suspend fun patrolStatus(): PatrolStatus = api().patrolStatus()
-    suspend fun startPatrol() = api().startPatrol()
-    suspend fun stopPatrol() = api().stopPatrol()
-
-    // --- Инциденты ---
+    // --- Обращения ---
     suspend fun incidents(): List<IncidentOut> = api().listIncidents()
 
     // --- Бан ---
     suspend fun banUser(id: Int): UserOut = api().banUser(id)
     suspend fun unbanUser(id: Int): UserOut = api().unbanUser(id)
 
-    // --- Администрирование ---
+    // --- Сотрудники / штрих-коды ---
     suspend fun users(): List<UserOut> = api().listUsers()
-
-    suspend fun createUser(phone: String, password: String, name: String?, role: String): UserOut =
-        api().createUser(UserCreateRequest(phone, password, name, role))
-
-    suspend fun updateRole(id: Int, role: String): UserOut =
-        api().updateRole(id, RoleUpdateRequest(role))
-
+    suspend fun updateRole(id: Int, role: String): UserOut = api().updateRole(id, RoleUpdateRequest(role))
     suspend fun deactivateUser(id: Int): UserOut = api().deactivateUser(id)
+
+    suspend fun createEnrollment(role: String): EnrollmentOut =
+        api().createEnrollment(EnrollmentCreateRequest(role))
+
+    suspend fun enrollments(): List<EnrollmentOut> = api().listEnrollments()
+    suspend fun revokeEnrollment(id: Int): EnrollmentOut = api().revokeEnrollment(id)
 
     suspend fun toggleNotifications(enabled: Boolean): UserOut {
         val updated = api().toggleNotifications(NotificationsUpdateRequest(enabled))

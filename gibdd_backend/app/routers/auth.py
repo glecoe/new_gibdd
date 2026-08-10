@@ -1,69 +1,102 @@
-"""Авторизация: вход сотрудников по телефону/паролю и регистрация очевидцев по device_id."""
+"""Авторизация.
+
+Сотрудники активируются по коду (/auth/enroll) и затем входят по устройству
+(/auth/staff-login). Очевидцы — по идентификатору устройства.
+"""
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import verify_password, create_access_token
+from app.core.security import create_access_token
 from app.core.deps import get_current_user
-from app.models.models import User, Role
+from app.models.models import User, Role, EnrollmentToken
 from app.schemas.schemas import (
-    TokenResponse, EyewitnessRegisterRequest, UserOut, LoginRequest, FcmTokenUpdate,
+    TokenResponse, EyewitnessRegisterRequest, UserOut, FcmTokenUpdate,
+    StaffEnrollRequest, StaffDeviceLoginRequest,
 )
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
-
-@router.post("/login", response_model=TokenResponse)
-def login(form: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
-    """Вход сотрудника. username == телефон, password == пароль.
-
-    Используем стандартную форму OAuth2, чтобы работала кнопка Authorize в Swagger.
-    """
-    user = db.query(User).filter(User.phone == form.username).first()
-    if not user or not user.password_hash or not verify_password(form.password, user.password_hash):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Неверный телефон или пароль",
-        )
-    if not user.is_active:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Учётная запись отключена")
-    token = create_access_token(user.id)
-    return TokenResponse(access_token=token, user=UserOut.model_validate(user))
-
-
-@router.post("/login-json", response_model=TokenResponse)
-def login_json(data: LoginRequest, db: Session = Depends(get_db)):
-    """То же, что /login, но принимает JSON — удобнее для мобильного клиента."""
-    user = db.query(User).filter(User.phone == data.phone).first()
-    if not user or not user.password_hash or not verify_password(data.password, user.password_hash):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Неверный телефон или пароль",
-        )
-    if not user.is_active:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Учётная запись отключена")
-    token = create_access_token(user.id)
-    return TokenResponse(access_token=token, user=UserOut.model_validate(user))
+_STAFF_ROLES = (Role.inspector, Role.admin, Role.chief)
 
 
 @router.post("/eyewitness", response_model=TokenResponse)
 def register_eyewitness(data: EyewitnessRegisterRequest, db: Session = Depends(get_db)):
-    """Очевидец входит/регистрируется по идентификатору устройства.
-
-    Если устройство уже встречалось — возвращаем того же пользователя.
-    Логина и пароля нет — анонимная отправка инцидентов.
-    """
+    """Очевидец входит/регистрируется по идентификатору устройства (без пароля)."""
     user = db.query(User).filter(User.device_id == data.device_id).first()
     if user is None:
         user = User(
             device_id=data.device_id,
             full_name=data.full_name,
             role=Role.eyewitness,
+            device_fingerprint=data.device_fingerprint,
         )
         db.add(user)
         db.commit()
         db.refresh(user)
+    elif data.device_fingerprint and user.device_fingerprint != data.device_fingerprint:
+        user.device_fingerprint = data.device_fingerprint
+        db.commit()
+        db.refresh(user)
+    token = create_access_token(user.id)
+    return TokenResponse(access_token=token, user=UserOut.model_validate(user))
+
+
+@router.post("/enroll", response_model=TokenResponse)
+def enroll_staff(data: StaffEnrollRequest, db: Session = Depends(get_db)):
+    """Активация сотрудника по штрих-коду.
+
+    Если устройство уже привязано к сотруднику — просто входим. Иначе проверяем
+    код, создаём сотрудника с ролью кода и помечаем код использованным.
+    """
+    existing = db.query(User).filter(User.device_id == data.device_id).first()
+    if existing is not None and existing.role in _STAFF_ROLES:
+        if not existing.is_active:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Учётная запись отключена")
+        token = create_access_token(existing.id)
+        return TokenResponse(access_token=token, user=UserOut.model_validate(existing))
+
+    enrollment = db.query(EnrollmentToken).filter(EnrollmentToken.code == data.code).first()
+    if enrollment is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Код активации не найден")
+    if enrollment.used:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Код уже использован")
+    exp = enrollment.expires_at
+    if exp is not None:
+        if exp.tzinfo is not None:
+            exp = exp.replace(tzinfo=None)
+        if exp < datetime.utcnow():
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Срок действия кода истёк")
+
+    user = User(
+        device_id=data.device_id,
+        full_name=data.full_name,
+        role=enrollment.role,
+        created_by_id=enrollment.created_by_id,
+    )
+    db.add(user)
+    db.flush()
+
+    enrollment.used = True
+    enrollment.used_by_id = user.id
+    enrollment.used_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(user)
+
+    token = create_access_token(user.id)
+    return TokenResponse(access_token=token, user=UserOut.model_validate(user))
+
+
+@router.post("/staff-login", response_model=TokenResponse)
+def staff_login(data: StaffDeviceLoginRequest, db: Session = Depends(get_db)):
+    """Повторный вход активированного сотрудника по устройству (без кода)."""
+    user = db.query(User).filter(User.device_id == data.device_id).first()
+    if user is None or user.role not in _STAFF_ROLES:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Устройство не активировано")
+    if not user.is_active:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Учётная запись отключена")
     token = create_access_token(user.id)
     return TokenResponse(access_token=token, user=UserOut.model_validate(user))
 

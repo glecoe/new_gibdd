@@ -30,6 +30,7 @@ gibdd.db
 media/
 
 # ---- Firebase service-account ключ (НИКОГДА не коммитить!) ----
+firebase-service-account.json
 serviceAccount*.json
 *-firebase-adminsdk-*.json
 

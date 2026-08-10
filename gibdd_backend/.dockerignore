@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+.env
+gibdd.db
+media/
+db/
+.git/
+.idea/
+*.md

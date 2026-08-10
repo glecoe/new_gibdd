@@ -41,6 +41,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
@@ -82,4 +83,7 @@ dependencies {
     // Работает только при наличии google-services.json.
     implementation(platform("com.google.firebase:firebase-bom:33.3.0"))
     implementation("com.google.firebase:firebase-messaging")
+
+    // QR: сканирование штрих-кода активации и генерация кода сотрудником
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 }
